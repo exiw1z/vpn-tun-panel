@@ -8,6 +8,22 @@
 > Проект не связан с MetaCubeX и не распространяет бинарники Mihomo.
 > Установщик скачивает Mihomo с официальных GitHub Releases.
 
+## Скриншоты
+
+Скриншоты сделаны на демо-стенде с вымышленными данными: адреса из
+документационных диапазонов (RFC 5737), подписки на `example.com`, узлы
+Paris / Berlin / Tokyo. Тёмная тема, палитра «Графит».
+
+![Обзор](docs/screenshots/overview.png)
+
+| | |
+| --- | --- |
+| ![Соединения](docs/screenshots/connections.png) | ![Конфиги](docs/screenshots/configs.png) |
+| ![Подписки](docs/screenshots/subscriptions.png) | ![Маршруты](docs/screenshots/routes.png) |
+| ![Пользователи](docs/screenshots/users.png) | ![Оформление](docs/screenshots/appearance.png) |
+| ![Система](docs/screenshots/system.png) | ![Логи](docs/screenshots/logs.png) |
+| ![Вход](docs/screenshots/login.png) | |
+
 ## Возможности
 
 - **Протоколы VLESS / REALITY**: TCP, gRPC, XHTTP, WebSocket, HTTP/2,
