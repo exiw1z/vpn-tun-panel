@@ -568,6 +568,13 @@ def save_applied_state(subs, state):
 
 def pending(entries):
     applied = load_applied()
+    if not applied:
+        # Fresh installation: nothing has been applied yet, so there is
+        # nothing to apply until the first usable config appears.  Without
+        # this check the panel shows the "unsaved changes" banner right
+        # after install, when both the applied state and the node list are
+        # still empty.
+        return bool(effective(entries))
     if fingerprint(entries) != (applied.get('fingerprint') or ''):
         return True
     stored = applied.get('routes_hash')
