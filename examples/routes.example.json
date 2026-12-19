@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "default_outbound": "proxy",
+  "bypass_private": true,
+  "bypass_ru": true,
+  "dns_ru_local": true,
+  "dns_local": "77.88.8.8",
+  "dns_remote": "1.1.1.1",
+  "rules": []
+}

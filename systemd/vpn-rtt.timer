@@ -1,0 +1,10 @@
+[Unit]
+Description=Periodic RTT measurement for VPN nodes
+
+[Timer]
+OnBootSec=25
+OnUnitActiveSec=60
+AccuracySec=5
+
+[Install]
+WantedBy=timers.target

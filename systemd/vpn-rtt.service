@@ -1,0 +1,14 @@
+[Unit]
+Description=Measure network RTT to VPN nodes
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /etc/vpn-tun/rtt.py
+Nice=10
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ProtectHome=read-only
+ReadWritePaths=/etc/vpn-tun

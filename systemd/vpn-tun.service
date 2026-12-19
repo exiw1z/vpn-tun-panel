@@ -1,0 +1,19 @@
+[Unit]
+Description=VPN TUN client (Mihomo, auto-select VLESS)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=120
+StartLimitBurst=10
+
+[Service]
+Type=simple
+ExecStartPre=-/sbin/ip rule del fwmark 0x1e240 lookup main pref 8000
+ExecStartPre=/sbin/ip rule add fwmark 0x1e240 lookup main pref 8000
+ExecStart=/usr/local/bin/mihomo -d /etc/vpn-tun/mihomo -f /etc/vpn-tun/config.yaml
+ExecStopPost=-/sbin/ip rule del fwmark 0x1e240 lookup main pref 8000
+Restart=always
+RestartSec=3
+LimitNOFILE=1048576
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,31 @@
+# Секреты и рабочее состояние
+applied.json
+config.yaml
+config.json
+subscriptions.json
+subs.txt
+users.json
+webpass
+clash-secret
+settings.json
+audit.log
+cache.db
+rtt.json
+pin
+initial-password
+cities.json
+
+# Каталоги времени выполнения
+mihomo/
+certs/
+__pycache__/
+*.pyc
+*.bak*
+*.tmp
+
+# Локальные архивы и редакторы
+*.tar.gz
+*.bundle
+.DS_Store
+.idea/
+.vscode/

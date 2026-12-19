@@ -1,0 +1,35 @@
+[Unit]
+Description=VPN TUN web UI
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+Environment=VPN_TUN_BASE=/etc/vpn-tun
+Environment=VPN_TUN_PORT=60001
+Environment=VPN_TUN_CERT=/etc/vpn-tun/certs/fullchain.pem
+Environment=VPN_TUN_KEY=/etc/vpn-tun/certs/privkey.pem
+ExecStart=/usr/bin/python3 /etc/vpn-tun/webui.py
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectSystem=full
+ProtectHome=read-only
+ReadWritePaths=/etc/vpn-tun
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+RestrictNamespaces=true
+LockPersonality=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target
