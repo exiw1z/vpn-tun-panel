@@ -79,6 +79,19 @@ sudo systemctl enable vpn-tun
 Подробная пошаговая инструкция, включая ручную установку без скрипта:
 **[docs/SETUP.md](docs/SETUP.md)**.
 
+## Обновление
+
+```bash
+cd vpn-tun-panel
+git pull
+sudo ./install.sh
+```
+
+Установщик обновит код в `/etc/vpn-tun` и перезапустит `vpn-tun-web`, не
+трогая `subscriptions.json`, `users.json`, `config.yaml`, `routes.json`,
+`settings.json` и секреты. Если обновился `gen.py`, после обновления нажмите
+«Применить» в панели.
+
 ## Как это устроено
 
 ```
