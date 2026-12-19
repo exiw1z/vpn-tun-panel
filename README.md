@@ -18,7 +18,6 @@
 | ![Подписки](docs/screenshots/subscriptions.png) | ![Маршруты](docs/screenshots/routes.png) |
 | ![Пользователи](docs/screenshots/users.png) | ![Оформление](docs/screenshots/appearance.png) |
 | ![Система](docs/screenshots/system.png) | ![Логи](docs/screenshots/logs.png) |
-| ![Вход](docs/screenshots/login.png) |
 
 ## Возможности
 
