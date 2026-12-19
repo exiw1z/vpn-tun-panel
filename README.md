@@ -51,7 +51,7 @@
 ## Быстрый старт
 
 ```bash
-git clone https://github.com/MrFish1ng/vpn-tun-panel.git
+git clone https://github.com/exiw1z/vpn-tun-panel.git
 cd vpn-tun-panel
 sudo ./install.sh
 ```
