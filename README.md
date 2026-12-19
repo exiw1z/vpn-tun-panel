@@ -155,6 +155,10 @@ uninstall.sh         удаление
 
 Подробнее — [docs/SECURITY.md](docs/SECURITY.md).
 
+## Contributors
+
+- [@exiw1z](https://github.com/exiw1z) — автор и сопровождающий проекта.
+
 ## Лицензия
 
 Код проекта распространяется по лицензии [MIT](LICENSE).
