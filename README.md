@@ -105,23 +105,7 @@ sudo ./install.sh
 
 ## Как это устроено
 
-```
-           ┌──────────────────────── сервер ────────────────────────┐
- браузер   │  vpn-tun-web (Python, HTTPS :60001)                    │
- ────────▶│    ├─ /api/*  → webui.py                                │
-           │    ├─ static/, templates/                              │
-           │    └─ gen.py → config.yaml (YAML Mihomo)               │
-           │                 │ проверка `mihomo -t`                 │
-           │                 ▼                                      │
- внешний   │  vpn-tun.service → mihomo -d /etc/vpn-tun/mihomo       │
- трафик    │       ├─ TUN tun0 (198.18.0.1/30), stack gvisor        │
-◀───────▶ │       ├─ Clash API 127.0.0.1:9090 (секрет из файла)    │
-           │       ├─ DNS 127.0.0.1:1053                            │
-           │       └─ группы proxy (select) / auto (url-test)       │
-           │                                                        │
-           │  vpn-rtt.timer (раз в 60 с) → rtt.py → rtt.json        │
-           └────────────────────────────────────────────────────────┘
-```
+![Схема работы](docs/diagrams/architecture.png)
 
 Ключевые файлы в `/etc/vpn-tun`:
 
@@ -140,17 +124,7 @@ sudo ./install.sh
 
 ## Структура репозитория
 
-```
-app/                 код и статика (копируется в /etc/vpn-tun)
-  gen.py libvpn.py webui.py rtt.py
-  static/            CSS, JS, шрифты, флаги
-  templates/         panel.html, login.html
-systemd/             юниты vpn-tun, vpn-tun-web, vpn-rtt
-examples/            примеры routes.json, settings.json, cities.json
-docs/                подробная документация
-install.sh           установка «в одну команду»
-uninstall.sh         удаление
-```
+![Структура репозитория](docs/diagrams/repository-structure.png)
 
 ## Документация
 
@@ -176,10 +150,6 @@ uninstall.sh         удаление
 - Ограничьте порт `60001/tcp` в фаерволе (UFW/nftables) доверенными адресами.
 
 Подробнее — [docs/SECURITY.md](docs/SECURITY.md).
-
-## Contributors
-
-- [@exiw1z](https://github.com/exiw1z) — автор и сопровождающий проекта.
 
 ## Лицензия
 
