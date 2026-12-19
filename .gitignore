@@ -12,7 +12,6 @@ audit.log
 cache.db
 rtt.json
 pin
-initial-password
 cities.json
 
 # Каталоги времени выполнения

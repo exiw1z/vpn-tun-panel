@@ -62,6 +62,7 @@ _fail_lock = threading.Lock()
 _basic_cache = {}
 _basic_lock = threading.Lock()
 _users_cache = {'mtime': 0, 'data': None}
+_no_admin_warned = False
 
 try:
     _out = subprocess.run(['mihomo', '-v'], capture_output=True,
@@ -410,25 +411,52 @@ def logs(n=140):
 
 # ---------------------------------------------------------------- users/auth
 
-def _hash_password(password, salt=None, iterations=260000):
+def _hash_password(password, salt=None, iterations=None):
+    """Hash a password with a random salt.
+
+    scrypt is memory-hard and used whenever the local OpenSSL build has it;
+    PBKDF2-HMAC-SHA256 (600 000 iterations) is the fallback.  Plain passwords
+    are never written to disk.
+    """
     salt = salt or os.urandom(16)
-    dk = hashlib.pbkdf2_hmac('sha256', password.encode('utf-8'), salt,
-                             iterations)
+    raw = password.encode('utf-8')
+    if hasattr(hashlib, 'scrypt'):
+        try:
+            dk = hashlib.scrypt(raw, salt=salt, n=32768, r=8, p=1,
+                                dklen=32, maxmem=64 * 1024 * 1024)
+            return 'scrypt$32768$8$1${}${}'.format(
+                base64.b64encode(salt).decode(),
+                base64.b64encode(dk).decode())
+        except (ValueError, OSError):
+            pass
+    it = int(iterations or 600000)
+    dk = hashlib.pbkdf2_hmac('sha256', raw, salt, it)
     return 'pbkdf2_sha256${}${}${}'.format(
-        iterations,
+        it,
         base64.b64encode(salt).decode(),
         base64.b64encode(dk).decode())
 
 
 def _verify_password(password, stored):
     try:
-        algo, it, salt, digest = stored.split('$', 3)
+        raw = password.encode('utf-8')
+        if stored.startswith('scrypt$'):
+            _, n, r, p, salt_b64, digest_b64 = stored.split('$')
+            salt = base64.b64decode(salt_b64)
+            want = base64.b64decode(digest_b64)
+            got = hashlib.scrypt(raw, salt=salt, n=int(n), r=int(r),
+                                 p=int(p), dklen=len(want),
+                                 maxmem=64 * 1024 * 1024)
+            return hmac.compare_digest(got, want)
+        algo, it, salt_b64, digest_b64 = stored.split('$', 3)
         if algo != 'pbkdf2_sha256':
             return False
-        salt = base64.b64decode(salt)
-        want = base64.b64decode(digest)
-        got = hashlib.pbkdf2_hmac('sha256', password.encode('utf-8'), salt,
-                                  int(it))
+        iterations = int(it)
+        if iterations < 1 or iterations > 5000000:
+            return False
+        salt = base64.b64decode(salt_b64)
+        want = base64.b64decode(digest_b64)
+        got = hashlib.pbkdf2_hmac('sha256', raw, salt, iterations)
         return hmac.compare_digest(got, want)
     except Exception:
         return False
@@ -459,25 +487,27 @@ def load_users():
     data = L.read_json(USERS_FILE, None)
     if not data or not data.get('users'):
         pw = os.environ.get('VPN_TUN_ADMIN_PASSWORD')
-        if not pw:
-            pw = secrets.token_urlsafe(12)
+        if pw and valid_password(pw):
+            u = _new_user('admin', pw, 'Администратор', 'admin')
+            data = {'version': 1, 'users': [u]}
+            L.write_json(USERS_FILE, data)
             try:
-                p = os.path.join(BASE, 'initial-password')
-                with open(p, 'w', encoding='utf-8') as f:
-                    f.write(pw + '\n')
-                os.chmod(p, 0o600)
-                sys.stderr.write('users.json отсутствовал: создан admin, '
-                                 'пароль в %s\n' % p)
+                os.chmod(USERS_FILE, 0o600)
             except Exception:
                 pass
-        u = _new_user('admin', pw, 'Администратор', 'admin')
-        data = {'version': 1, 'users': [u]}
-        L.write_json(USERS_FILE, data)
-        try:
-            os.chmod(USERS_FILE, 0o600)
-        except Exception:
-            pass
+        else:
+            # No generated fallback password and no plaintext password file:
+            # the administrator must be created explicitly (install.sh asks
+            # for the password; manual installs run `webui.py --init-admin`).
+            global _no_admin_warned
+            if not _no_admin_warned:
+                sys.stderr.write('users.json: нет пользователей — создайте '
+                                 'администратора: webui.py --init-admin\n')
+                _no_admin_warned = True
+            data = {'version': 1, 'users': []}
     data.setdefault('version', 1)
+    if not data.get('users'):
+        return data
     try:
         mt = os.stat(USERS_FILE).st_mtime_ns
     except OSError:
@@ -531,6 +561,61 @@ def valid_login(login):
 
 def valid_password(password):
     return isinstance(password, str) and 8 <= len(password) <= 200
+
+
+def init_admin_cli():
+    """Create the first administrator, asking for the password interactively.
+
+    Only a salted scrypt/PBKDF2 hash is written to users.json; no plaintext
+    password and no initial-password file are produced.
+    """
+    existing = L.read_json(USERS_FILE, None)
+    if existing and existing.get('users'):
+        print('Пользователи уже настроены — пароль не изменяется.')
+        return 0
+    pw = os.environ.get('VPN_TUN_ADMIN_PASSWORD')
+    if pw is None:
+        import getpass
+        for _ in range(3):
+            try:
+                first = getpass.getpass(
+                    'Пароль администратора admin (от 8 символов): ')
+            except (EOFError, KeyboardInterrupt):
+                sys.stderr.write('\nОтменено.\n')
+                return 1
+            if not valid_password(first):
+                sys.stderr.write('Пароль должен быть от 8 до 200 символов.\n')
+                continue
+            try:
+                second = getpass.getpass('Повторите пароль: ')
+            except (EOFError, KeyboardInterrupt):
+                sys.stderr.write('\nОтменено.\n')
+                return 1
+            if first != second:
+                sys.stderr.write('Пароли не совпадают.\n')
+                continue
+            pw = first
+            break
+        else:
+            sys.stderr.write('Не удалось задать пароль.\n')
+            return 1
+    elif not valid_password(pw):
+        sys.stderr.write(
+            'VPN_TUN_ADMIN_PASSWORD должен быть от 8 до 200 символов.\n')
+        return 1
+    data = {'version': 1,
+            'users': [_new_user('admin', pw, 'Администратор', 'admin')]}
+    try:
+        os.umask(0o077)
+    except Exception:
+        pass
+    L.write_json(USERS_FILE, data)
+    try:
+        os.chmod(USERS_FILE, 0o600)
+    except OSError:
+        pass
+    print('Администратор admin создан; в users.json сохранён только хеш пароля.')
+    return 0
 
 
 def _prune_sessions():
@@ -1885,4 +1970,6 @@ def main():
 
 
 if __name__ == '__main__':
+    if len(sys.argv) > 1 and sys.argv[1] == '--init-admin':
+        sys.exit(init_admin_cli())
     main()

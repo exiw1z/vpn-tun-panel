@@ -97,6 +97,23 @@ else
   log "Сертификат панели уже есть: ${CERT_FILE}"
 fi
 
+# ------------------------------------------------------------------ первичный администратор
+if VPN_TUN_BASE="$PREFIX" python3 - "$PREFIX" <<'PY'
+import json, os, sys
+try:
+    with open(os.path.join(sys.argv[1], 'users.json'), encoding='utf-8') as f:
+        sys.exit(0 if json.load(f).get('users') else 1)
+except Exception:
+    sys.exit(1)
+PY
+then
+  log "Пользователи уже настроены — пароль администратора не изменяется."
+else
+  log "Создание администратора admin: задайте пароль (ввод не отображается)."
+  VPN_TUN_BASE="$PREFIX" python3 "$PREFIX/webui.py" --init-admin \
+    || die "администратор не создан; запустите install.sh ещё раз в терминале"
+fi
+
 # ------------------------------------------------------------------ systemd
 log "Установка systemd-юнитов..."
 install -m 644 "$REPO_DIR/systemd/vpn-tun.service"     /etc/systemd/system/vpn-tun.service
@@ -110,31 +127,20 @@ systemctl enable vpn-rtt.timer >/dev/null 2>&1 || true
 systemctl restart vpn-tun-web.service
 systemctl start vpn-rtt.timer
 
-# ------------------------------------------------------------------ первичный администратор
-log "Инициализация панели (создание admin при первом запуске)..."
-sleep 1
-VPN_TUN_BASE="$PREFIX" python3 - "$PREFIX" <<'PY' || true
-import sys
-sys.path.insert(0, sys.argv[1])
-import webui
-webui.load_users()
-PY
-
 echo
 log "Готово. Панель запущена."
 echo
 echo "  Адрес:      https://${PRIMARY_IP}:${PORT}/"
-echo "  Пароль:     ${PREFIX}/initial-password   (логин: admin)"
+echo "  Логин:      admin"
+echo "  Пароль:     заданный при установке (хранится только как хеш)"
 echo "  Логи:       journalctl -u vpn-tun-web -f"
 echo
 echo "Дальше:"
-echo "  1. Войдите в панель и сразу смените пароль администратора."
+echo "  1. Войдите в панель под admin и паролем, который вы задали."
 echo "  2. Добавьте подписку или отдельные vless:// конфиги."
 echo "  3. Нажмите «Применить» — конфиг Mihomo будет собран и проверен."
 echo "  4. Разрешите автозапуск туннеля:  systemctl enable vpn-tun"
 echo "  5. Откройте порт ${PORT}/tcp в фаерволе (если он включён)."
-echo
-echo "  После входа удалите файл ${PREFIX}/initial-password."
 echo
 [ -n "${PRIMARY_IP:-}" ] && [ "$PRIMARY_IP" != "127.0.0.1" ] && \
   echo "  Проверка: curl -k https://${PRIMARY_IP}:${PORT}/login" || true

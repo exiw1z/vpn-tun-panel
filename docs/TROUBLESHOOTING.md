@@ -40,16 +40,11 @@ journalctl -u vpn-tun-web -n 30 --no-pager
 
 ## Не знаю пароль администратора
 
-Если в `/etc/vpn-tun` нет `users.json`, пароль создаётся при первом обращении:
+Если в `/etc/vpn-tun` нет `users.json`, создайте администратора (пароль
+запрашивается скрыто и сохраняется только как хеш):
 
 ```bash
-python3 - <<'PY'
-import sys
-sys.path.insert(0, '/etc/vpn-tun')
-import webui
-webui.load_users()
-PY
-cat /etc/vpn-tun/initial-password
+python3 /etc/vpn-tun/webui.py --init-admin
 ```
 
 Если `users.json` уже есть, а пароль забыт — можно сбросить пользователей
@@ -58,12 +53,13 @@ cat /etc/vpn-tun/initial-password
 ```bash
 systemctl stop vpn-tun-web
 mv /etc/vpn-tun/users.json /etc/vpn-tun/users.json.bak
+python3 /etc/vpn-tun/webui.py --init-admin
 systemctl start vpn-tun-web
-cat /etc/vpn-tun/initial-password
 ```
 
-Или создайте нового admin одноразовым скриптом (см. `webui.py`, функции
-`hash_password` / `_new_user`).
+Новый администратор `admin` создаётся с паролем, который вы введёте; в
+`users.json` снова сохраняется только хеш. После успешного входа резервный
+`users.json.bak` лучше удалить.
 
 После 8 неудачных попыток входа логин временно блокируется на 10 минут.
 Блокировка хранится в памяти процесса — перезапуск `vpn-tun-web` её сбрасывает.

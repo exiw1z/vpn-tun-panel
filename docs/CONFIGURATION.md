@@ -15,7 +15,7 @@
 | `VPN_TUN_SVC` | `vpn-tun` | имя systemd-юнита туннеля |
 | `VPN_TUN_CLASH` | `http://127.0.0.1:9090` | адрес Clash API Mihomo |
 | `VPN_TUN_MIHOMO` | `/usr/local/bin/mihomo` | путь к бинарнику Mihomo |
-| `VPN_TUN_ADMIN_PASSWORD` | — | пароль admin при первичном создании |
+| `VPN_TUN_ADMIN_PASSWORD` | — | необязательный неинтерактивный пароль admin при первичном создании (`webui.py --init-admin` / панель); в обычной установке пароль спрашивается с клавиатуры |
 | `VPN_TUN_ALLOW_PRIVATE_SUBS` | `0` | `1` разрешает подписки на приватные IP |
 | `VPN_TUN_DRY` | `0` | `1` — не перезапускать сервисы (отладка) |
 
@@ -32,7 +32,7 @@
 | `applied.json` | панель | снимок применённых узлов и маршрутов |
 | `routes.json` | панель | маршрутизация и DNS |
 | `settings.json` | панель | автообновление, интервал url-test |
-| `users.json` | панель | пользователи, хэши паролей (PBKDF2) |
+| `users.json` | панель | пользователи, солёные хеши паролей (scrypt/PBKDF2) |
 | `audit.log` | панель | журнал действий, JSON Lines |
 | `config.yaml` | `gen.py` | итоговый конфиг Mihomo |
 | `applied.json` / `configs.json` | панель | содержат UUID/ключи — **секретны** |
