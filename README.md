@@ -85,21 +85,21 @@ sudo systemctl enable vpn-tun
 ## Как это устроено
 
 ```
-          ┌──────────────────────── сервер ────────────────────────┐
- браузер  │  vpn-tun-web (Python, HTTPS :60001)                    │
- ────────▶│    ├─ /api/*  → webui.py                               │
-          │    ├─ static/, templates/                              │
-          │    └─ gen.py → config.yaml (YAML Mihomo)               │
-          │                 │ проверка `mihomo -t`                 │
-          │                 ▼                                      │
- внешний  │  vpn-tun.service → mihomo -d /etc/vpn-tun/mihomo      │
- трафик   │       ├─ TUN tun0 (198.18.0.1/30), stack gvisor        │
- ◀───────▶│       ├─ Clash API 127.0.0.1:9090 (секрет из файла)    │
-          │       ├─ DNS 127.0.0.1:1053                            │
-          │       └─ группы proxy (select) / auto (url-test)       │
-          │                                                        │
-          │  vpn-rtt.timer (раз в 60 с) → rtt.py → rtt.json        │
-          └────────────────────────────────────────────────────────┘
+           ┌──────────────────────── сервер ────────────────────────┐
+ браузер   │  vpn-tun-web (Python, HTTPS :60001)                    │
+ ────────▶│    ├─ /api/*  → webui.py                                │
+           │    ├─ static/, templates/                              │
+           │    └─ gen.py → config.yaml (YAML Mihomo)               │
+           │                 │ проверка `mihomo -t`                 │
+           │                 ▼                                      │
+ внешний   │  vpn-tun.service → mihomo -d /etc/vpn-tun/mihomo       │
+ трафик    │       ├─ TUN tun0 (198.18.0.1/30), stack gvisor        │
+◀───────▶ │       ├─ Clash API 127.0.0.1:9090 (секрет из файла)    │
+           │       ├─ DNS 127.0.0.1:1053                            │
+           │       └─ группы proxy (select) / auto (url-test)       │
+           │                                                        │
+           │  vpn-rtt.timer (раз в 60 с) → rtt.py → rtt.json        │
+           └────────────────────────────────────────────────────────┘
 ```
 
 Ключевые файлы в `/etc/vpn-tun`:
