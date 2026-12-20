@@ -842,7 +842,7 @@
       '<div class="s">' + subline + '</div></div>' +
       '<div class="cfg-net"><span class="badge badge-net net-' + esc(c.network) + '" title="' + esc(c.security) + '">' +
       esc(c.network_label || c.network) + '</span></div>' +
-      '<div class="cfg-addr" title="' + esc(c.server + ':' + c.port) + '">' + esc(c.server) + ':' + c.port + '</div>' +
+      '<div class="cfg-addr" title="' + esc(c.server + ':' + c.port) + '">' + esc(shortAddr(c.server, c.port)) + '</div>' +
       '<div class="cfg-tag" title="' + esc(c.tag || '') + '">' + esc(c.tag || '—') + (c.supported ? '' : ' · нет') + '</div>' +
       '<div class="cfg-actions">' +
       (admin ? ((eff ? '<button class="icon-btn" data-cfg-select="' + esc(c.tag) + '" title="Сделать активным">' + icon('zap') + '</button>' : '') +

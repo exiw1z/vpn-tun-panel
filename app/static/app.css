@@ -1036,7 +1036,7 @@ select {
 .cfg-group-head .spacer { flex: 1; }
 .cfg-row {
   display: grid;
-  grid-template-columns: 38px minmax(0, 1.5fr) 84px 140px 150px 104px;
+  grid-template-columns: 38px minmax(0, 1.5fr) 96px 184px 150px 104px;
   gap: 12px; align-items: center;
   padding: 11px 16px;
   border-bottom: 1px solid rgb(var(--tint-rgb) / .07);
@@ -1050,7 +1050,7 @@ select {
 .cfg-name .flag-box { width: 20px; height: 14px; margin-right: 1px; }
 .cfg-name .s { color: var(--muted); font-size: calc(10px * var(--fs)); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cfg-net { min-width: 0; justify-self: start; }
-.cfg-addr { color: var(--text-2); font-family: var(--mono); font-size: calc(10.5px * var(--fs)); justify-self: start; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cfg-addr { color: var(--text-2); font-family: var(--mono); font-size: calc(10.5px * var(--fs)); justify-self: stretch; min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cfg-tag { color: var(--muted); font-family: var(--mono); font-size: calc(10px * var(--fs)); justify-self: start; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cfg-actions { display: flex; align-items: center; justify-content: flex-end; gap: 4px; }
 .cfg-actions .icon-btn { width: 30px; height: 30px; }
@@ -1205,7 +1205,7 @@ select {
 .ov-row {
   position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 112px minmax(0, 260px) 120px;
+  grid-template-columns: minmax(0, 1fr) 96px minmax(0, 260px) 120px;
   align-items: center;
   gap: 10px 18px;
   padding: 11px 15px;
@@ -1227,7 +1227,7 @@ select {
 .ov-name .n { font-size: calc(12.5px * var(--fs)); font-weight: 600; display: flex; align-items: center; gap: 6px; min-width: 0; }
 .ov-name .n .ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ov-name .s { color: var(--muted); font-size: calc(10px * var(--fs)); margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ov-net { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; justify-content: flex-end; min-width: 0; }
+.ov-net { display: flex; align-items: center; gap: 5px; flex-wrap: wrap; justify-content: flex-start; min-width: 0; }
 .ov-meta { display: flex; align-items: center; justify-content: flex-end; gap: 14px; min-width: 0; }
 .ov-addr { color: var(--text-2); font-family: var(--mono); font-size: calc(10.5px * var(--fs)); white-space: nowrap; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .ov-meta .delay { flex: 0 0 auto; }
@@ -1249,7 +1249,7 @@ select {
 }
 @media (max-width: 900px) {
   .stats { grid-template-columns: 1fr 1fr; }
-  .cfg-row { grid-template-columns: 38px minmax(0, 1fr) 84px 140px 104px; }
+  .cfg-row { grid-template-columns: 38px minmax(0, 1fr) 96px 184px 104px; }
   .cfg-tag { display: none; }
   .conn-head, .conn-row { grid-template-columns: 80px minmax(0, 1.5fr) 84px 110px; }
   .conn-head .ch-chain, .conn-row .conn-chain { display: none; }
@@ -1284,7 +1284,7 @@ select {
   .banner .banner-actions .btn { flex: 1; }
   .nodes { grid-template-columns: 1fr; }
   .ov-row {
-    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr) 96px;
     grid-template-areas:
       "main net"
       "meta act";
@@ -1292,7 +1292,7 @@ select {
     padding: 12px 13px;
   }
   .ov-main { grid-area: main; }
-  .ov-net { grid-area: net; justify-self: end; align-self: start; }
+  .ov-net { grid-area: net; justify-self: start; align-self: start; }
   .ov-net .badge:nth-child(n+2) { display: none; }
   .ov-meta { grid-area: meta; justify-content: flex-start; gap: 10px; }
   .ov-act { grid-area: act; }
@@ -1318,7 +1318,7 @@ select {
   .sub-actions { width: 100%; margin-left: 50px; }
   .sub-actions .btn { flex: 1; }
   .cfg-row {
-    grid-template-columns: 42px minmax(0, 1fr) auto;
+    grid-template-columns: 42px minmax(0, 1fr) 96px;
     grid-template-areas:
       "sw name net"
       "sw addr actions";
@@ -1327,7 +1327,7 @@ select {
   }
   .cfg-row > .switch { grid-area: sw; align-self: center; justify-self: start; }
   .cfg-row .cfg-name { grid-area: name; min-width: 0; }
-  .cfg-row .cfg-net { grid-area: net; justify-self: end; align-self: start; }
+  .cfg-row .cfg-net { grid-area: net; justify-self: start; align-self: start; }
   .cfg-row .cfg-addr { grid-area: addr; align-self: center; }
   .cfg-row .cfg-actions { grid-area: actions; justify-self: end; }
   .cfg-name .n { display: block; font-size: calc(12px * var(--fs)); line-height: 1.3; }
