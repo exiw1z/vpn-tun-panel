@@ -64,6 +64,13 @@
   function displayName(c) {
     return cleanName(c.name) || (c.server + ':' + c.port);
   }
+  function shortAddr(server, port) {
+    var host = String(server == null ? '' : server);
+    if (host.length > 24) {
+      host = host.slice(0, 23).replace(/[.\-:]+$/, '') + '…';
+    }
+    return host + ':' + port;
+  }
   function fmtBytes(n) {
     n = Number(n) || 0;
     if (n < 1024) return n + ' Б';
@@ -417,7 +424,8 @@
         '<div class="s">' + esc(where.join(' · ')) + '</div></div></div>' +
         '<div class="ov-net"><span class="badge badge-net net-' + esc(c.network) + '">' +
         esc(c.network_label || c.network) + '</span></div>' +
-        '<div class="ov-meta"><span class="ov-addr">' + esc(c.server) + ':' + c.port + '</span>' +
+        '<div class="ov-meta"><span class="ov-addr" title="' + esc(c.server + ':' + c.port) + '">' +
+        esc(shortAddr(c.server, c.port)) + '</span>' +
         pingHtml(c.rtt) + '</div>' +
         '<div class="ov-act"><button class="btn btn-sm ' + (active ? '' : 'btn-accent') + '"' +
         ' data-select="' + esc(c.tag) + '"' + (active || off ? ' disabled' : '') + '>' +
