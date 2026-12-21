@@ -15,7 +15,8 @@
     accent: '#10b981',
     font: 'inter',
     scale: 100,
-    density: 'normal'
+    density: 'normal',
+    snow: false
   };
   var MODES = { dark: 1, light: 1, system: 1 };
   var PALETTES = { graphite: 1, slate: 1, warm: 1, contrast: 1 };
@@ -38,6 +39,7 @@
     a.font = FONTS[raw.font] ? raw.font : DEFAULTS.font;
     a.scale = SCALES[Number(raw.scale)] ? Number(raw.scale) : DEFAULTS.scale;
     a.density = DENSITIES[raw.density] ? raw.density : DEFAULTS.density;
+    a.snow = raw.snow === true;
     return a;
   }
 
@@ -60,7 +62,7 @@
   function clone(a) {
     return {
       mode: a.mode, palette: a.palette, accent: a.accent,
-      font: a.font, scale: a.scale, density: a.density
+      font: a.font, scale: a.scale, density: a.density, snow: a.snow
     };
   }
 
@@ -189,6 +191,7 @@
     root.setAttribute('data-palette', a.palette);
     root.setAttribute('data-font', a.font);
     root.setAttribute('data-density', a.density);
+    root.setAttribute('data-snow', a.snow ? 'on' : 'off');
     root.style.setProperty('--fs', String(a.scale / 100));
     applyAccent(a.accent, theme);
     updateMeta(theme);

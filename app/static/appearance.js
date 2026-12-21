@@ -1,4 +1,4 @@
-/* Appearance view: theme, palette, accent, typography, density. */
+/* Appearance view: theme, palette, accent, typography, density, snow. */
 (function () {
   'use strict';
 
@@ -141,6 +141,9 @@
       b.classList.toggle('on', on);
       b.setAttribute('aria-pressed', on ? 'true' : 'false');
     });
+
+    var snow = $('#apSnow');
+    if (snow) snow.checked = !!a.snow;
   }
 
   function bind() {
@@ -211,6 +214,13 @@
         var b = e.target.closest('button[data-density]');
         if (!b) return;
         T.update({ density: b.dataset.density }, { animate: false });
+      });
+    }
+
+    var snow = $('#apSnow');
+    if (snow) {
+      snow.addEventListener('change', function () {
+        T.update({ snow: snow.checked }, { animate: false });
       });
     }
 
