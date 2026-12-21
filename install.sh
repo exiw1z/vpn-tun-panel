@@ -78,23 +78,101 @@ rm -rf "$PREFIX/__pycache__"
 
 # ------------------------------------------------------------------ TLS-сертификат панели
 CERT_DIR="$PREFIX/certs"
-CERT_FILE="$CERT_DIR/fullchain.pem"
-KEY_FILE="$CERT_DIR/privkey.pem"
+DEFAULT_CERT="$CERT_DIR/fullchain.pem"
+DEFAULT_KEY="$CERT_DIR/privkey.pem"
+LEGACY_CERT="/root/cert/ip/fullchain.pem"
+LEGACY_KEY="/root/cert/ip/privkey.pem"
+UNIT_FILE="/etc/systemd/system/vpn-tun-web.service"
 PRIMARY_IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
 [ -n "$PRIMARY_IP" ] || PRIMARY_IP="127.0.0.1"
-if [ ! -s "$CERT_FILE" ] || [ ! -s "$KEY_FILE" ]; then
+
+cert_pair_ok() {
+  local cert="${1:-}" key="${2:-}" cpub kpub
+  [ -n "$cert" ] && [ -n "$key" ] && [ -s "$cert" ] && [ -s "$key" ] || return 1
+  cpub="$(openssl x509 -in "$cert" -pubkey -noout 2>/dev/null)" || return 1
+  kpub="$(openssl pkey -in "$key" -pubout 2>/dev/null)" || return 1
+  [ -n "$cpub" ] && [ "$cpub" = "$kpub" ]
+}
+
+cert_is_self_signed() {
+  local cert="$1" issuer subject
+  issuer="$(openssl x509 -in "$cert" -noout -issuer 2>/dev/null | sed 's/^issuer=//')" || return 1
+  subject="$(openssl x509 -in "$cert" -noout -subject 2>/dev/null | sed 's/^subject=//')" || return 1
+  [ -n "$issuer" ] && [ "$issuer" = "$subject" ]
+}
+
+unit_env() {
+  local var="$1"
+  [ -f "$UNIT_FILE" ] || return 0
+  sed -n "s/^Environment=${var}=//p" "$UNIT_FILE" | tail -n 1 | tr -d '"'
+}
+
+CERT_FILE=""
+KEY_FILE=""
+CERT_SOURCE=""
+
+# Приоритет: явные переменные окружения -> пути из текущего юнита ->
+# существующий сертификат по умолчанию -> старая установка /root/cert/ip ->
+# новый самоподписанный сертификат. Существующие файлы не перезаписываются.
+if [ -n "${VPN_TUN_CERT:-}" ] || [ -n "${VPN_TUN_KEY:-}" ]; then
+  [ -n "${VPN_TUN_CERT:-}" ] && [ -n "${VPN_TUN_KEY:-}" ] \
+    || die "задайте обе переменные VPN_TUN_CERT и VPN_TUN_KEY"
+  cert_pair_ok "$VPN_TUN_CERT" "$VPN_TUN_KEY" \
+    || die "VPN_TUN_CERT / VPN_TUN_KEY: файлы не найдены, не читаются или не подходят друг к другу"
+  CERT_FILE="$VPN_TUN_CERT"
+  KEY_FILE="$VPN_TUN_KEY"
+  CERT_SOURCE="пути из переменных окружения"
+elif [ -f "$UNIT_FILE" ] && { [ -n "$(unit_env VPN_TUN_CERT)" ] || [ -n "$(unit_env VPN_TUN_KEY)" ]; }; then
+  OLD_CERT="$(unit_env VPN_TUN_CERT)"
+  OLD_KEY="$(unit_env VPN_TUN_KEY)"
+  cert_pair_ok "$OLD_CERT" "$OLD_KEY" \
+    || die "юнит vpn-tun-web указывает на VPN_TUN_CERT=${OLD_CERT:-—} / VPN_TUN_KEY=${OLD_KEY:-—}, но файлы отсутствуют или не подходят друг к другу. Исправьте пути или передайте VPN_TUN_CERT/VPN_TUN_KEY при запуске install.sh"
+  if [ "$OLD_CERT" = "$DEFAULT_CERT" ] && cert_is_self_signed "$OLD_CERT" \
+     && cert_pair_ok "$LEGACY_CERT" "$LEGACY_KEY" \
+     && ! cert_is_self_signed "$LEGACY_CERT"; then
+    CERT_FILE="$LEGACY_CERT"
+    KEY_FILE="$LEGACY_KEY"
+    CERT_SOURCE="найден доверенный сертификат из прежней установки"
+  else
+    CERT_FILE="$OLD_CERT"
+    KEY_FILE="$OLD_KEY"
+    CERT_SOURCE="сохранены пути из текущего юнита"
+  fi
+elif cert_pair_ok "$DEFAULT_CERT" "$DEFAULT_KEY"; then
+  CERT_FILE="$DEFAULT_CERT"
+  KEY_FILE="$DEFAULT_KEY"
+  CERT_SOURCE="существующий сертификат"
+elif cert_pair_ok "$LEGACY_CERT" "$LEGACY_KEY"; then
+  CERT_FILE="$LEGACY_CERT"
+  KEY_FILE="$LEGACY_KEY"
+  CERT_SOURCE="найден существующий сертификат"
+fi
+
+if [ -z "$CERT_FILE" ]; then
+  CERT_FILE="$DEFAULT_CERT"
+  KEY_FILE="$DEFAULT_KEY"
   log "Генерация самоподписанного сертификата для панели..."
   install -d -m 700 "$CERT_DIR"
   SAN="IP:${PRIMARY_IP},IP:127.0.0.1,DNS:$(hostname)"
+  TMP_KEY="$(mktemp "$CERT_DIR/.privkey.XXXXXX")"
+  TMP_CERT="$(mktemp "$CERT_DIR/.fullchain.XXXXXX")"
+  trap 'rm -f "$TMP_KEY" "$TMP_CERT"' EXIT
   openssl req -x509 -nodes -newkey rsa:2048 -days 825 \
-    -keyout "$KEY_FILE" -out "$CERT_FILE" \
+    -keyout "$TMP_KEY" -out "$TMP_CERT" \
     -subj "/CN=${PRIMARY_IP}" -addext "subjectAltName=${SAN}" >/dev/null 2>&1 \
     || die "не удалось создать сертификат"
-  chmod 600 "$KEY_FILE"
-  chmod 644 "$CERT_FILE"
+  chmod 600 "$TMP_KEY"
+  chmod 644 "$TMP_CERT"
+  mv -f "$TMP_KEY" "$KEY_FILE"
+  mv -f "$TMP_CERT" "$CERT_FILE"
+  trap - EXIT
   log "Сертификат: ${CERT_FILE} (CN=${PRIMARY_IP})"
 else
-  log "Сертификат панели уже есть: ${CERT_FILE}"
+  log "Сертификат панели: ${CERT_FILE} (${CERT_SOURCE})"
+  log "Ключ панели: ${KEY_FILE}"
+fi
+if ! openssl x509 -in "$CERT_FILE" -noout -checkend 0 >/dev/null 2>&1; then
+  warn "Срок действия сертификата истёк: ${CERT_FILE}"
 fi
 
 # ------------------------------------------------------------------ первичный администратор
@@ -117,7 +195,29 @@ fi
 # ------------------------------------------------------------------ systemd
 log "Установка systemd-юнитов..."
 install -m 644 "$REPO_DIR/systemd/vpn-tun.service"     /etc/systemd/system/vpn-tun.service
-install -m 644 "$REPO_DIR/systemd/vpn-tun-web.service" /etc/systemd/system/vpn-tun-web.service
+install -m 644 "$REPO_DIR/systemd/vpn-tun-web.service" "$UNIT_FILE.tmp"
+python3 - "$UNIT_FILE.tmp" "$CERT_FILE" "$KEY_FILE" <<'PY'
+import sys
+path, cert, key = sys.argv[1:4]
+with open(path, encoding='utf-8') as f:
+    lines = f.readlines()
+seen_cert = seen_key = False
+out = []
+for line in lines:
+    if line.startswith('Environment=VPN_TUN_CERT='):
+        line = f'Environment=VPN_TUN_CERT={cert}\n'
+        seen_cert = True
+    elif line.startswith('Environment=VPN_TUN_KEY='):
+        line = f'Environment=VPN_TUN_KEY={key}\n'
+        seen_key = True
+    out.append(line)
+if not seen_cert or not seen_key:
+    raise SystemExit('в шаблоне vpn-tun-web.service нет Environment=VPN_TUN_CERT/KEY')
+with open(path, 'w', encoding='utf-8') as f:
+    f.writelines(out)
+PY
+install -m 644 "$UNIT_FILE.tmp" "$UNIT_FILE"
+rm -f "$UNIT_FILE.tmp"
 install -m 644 "$REPO_DIR/systemd/vpn-rtt.service"     /etc/systemd/system/vpn-rtt.service
 install -m 644 "$REPO_DIR/systemd/vpn-rtt.timer"       /etc/systemd/system/vpn-rtt.timer
 

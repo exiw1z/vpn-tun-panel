@@ -32,11 +32,14 @@ curl -s -H "Authorization: Bearer $SEC" http://127.0.0.1:9090/proxies \
 
 ```bash
 ls -l /etc/vpn-tun/certs/
+systemctl cat vpn-tun-web | grep VPN_TUN_
 journalctl -u vpn-tun-web -n 30 --no-pager
 ```
 
 Если в логе `FileNotFoundError` или `SSL_CTX_use_PrivateKey`, проверьте пути
-`VPN_TUN_CERT` / `VPN_TUN_KEY` в юните и пересоздайте сертификат.
+`VPN_TUN_CERT` / `VPN_TUN_KEY` в юните: файлы должны существовать и подходить
+друг к другу. Установщик сохраняет рабочие пути при обновлении, а новый
+самоподписанный сертификат создаёт только если другого нет.
 
 ## Не знаю пароль администратора
 
