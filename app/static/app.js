@@ -132,7 +132,7 @@
     var close = function () {
       if (!el.parentNode) return;
       el.classList.add('out');
-      setTimeout(function () { if (el.parentNode) el.remove(); }, 180);
+      setTimeout(function () { if (el.parentNode) el.remove(); }, 130);
     };
     el.querySelector('.t-close').onclick = close;
     setTimeout(close, type === 'error' ? 9000 : 4800);
@@ -148,7 +148,7 @@
       state.modalResolve = null;
       r(false);
     }
-    setTimeout(function () { if (!w.classList.contains('show')) $('#modalBody').innerHTML = ''; }, 240);
+    setTimeout(function () { if (!w.classList.contains('show')) $('#modalBody').innerHTML = ''; }, 160);
   }
   function openModal(opts) {
     $('#modalTitle').textContent = opts.title || '';
@@ -273,11 +273,7 @@
     state.view = v;
     $$('.view').forEach(function (el) { el.classList.toggle('active', el.id === 'view-' + v); });
     $$('.nav-item').forEach(function (el) { el.classList.toggle('active', el.dataset.view === v); });
-    var title = $('#viewTitle');
-    title.textContent = VIEWS[v].title;
-    title.classList.remove('title-in');
-    void title.offsetWidth;
-    title.classList.add('title-in');
+    $('#viewTitle').textContent = VIEWS[v].title;
     document.title = VIEWS[v].title + ' — MiHomo';
     if (push !== false && location.hash !== '#' + v) history.replaceState(null, '', '#' + v);
     if (isMobile()) closeSide();
