@@ -2,15 +2,20 @@
 """Shared data layer for the TUN VPN panel: subscriptions, configs, state."""
 import base64
 import hashlib
+import http.client
+import io
 import ipaddress
 import json
 import os
 import re
 import socket
 import ssl
+import tempfile
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 
 BASE = os.environ.get('VPN_TUN_BASE', '/etc/vpn-tun')
 SUBS_JSON = os.path.join(BASE, 'subscriptions.json')
@@ -63,13 +68,23 @@ except Exception:
 
 MAX_SUB_BYTES = 2 * 1024 * 1024
 MAX_SUB_URI = 8192
+MAX_SUB_URL = 4096
 RESERVED_TAGS = {'proxy', 'auto', 'direct', 'block'}
 ALLOW_PRIVATE_SUBS = os.environ.get('VPN_TUN_ALLOW_PRIVATE_SUBS') == '1'
+ALLOW_PRIVATE_NODES = os.environ.get('VPN_TUN_ALLOW_PRIVATE_NODES') == '1'
 
 
-def validate_sub_url(url):
-    """Reject non-http(s) and non-public targets (basic SSRF guard)."""
-    p = urllib.parse.urlparse(url or '')
+def _parse_http_target(url):
+    """Validate a subscription URL and return its ASCII host and port."""
+    if not isinstance(url, str) or not url or len(url) > MAX_SUB_URL:
+        raise ValueError('некорректная длина URL')
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7f or ch.isspace()
+           for ch in url):
+        raise ValueError('в URL есть пробелы или управляющие символы')
+    try:
+        p = urllib.parse.urlparse(url)
+    except ValueError:
+        raise ValueError('некорректный URL')
     if p.scheme not in ('http', 'https'):
         raise ValueError('разрешены только http:// и https://')
     if not p.hostname:
@@ -80,20 +95,48 @@ def validate_sub_url(url):
         raise ValueError('некорректный порт')
     if not 1 <= port <= 65535:
         raise ValueError('некорректный порт')
-    if ALLOW_PRIVATE_SUBS:
-        return url
+    host = p.hostname
+    if '%' in host:
+        raise ValueError('зона IPv6 в URL не допускается')
     try:
-        infos = socket.getaddrinfo(p.hostname, port, type=socket.SOCK_STREAM)
+        ascii_host = str(ipaddress.ip_address(host))
+    except ValueError:
+        try:
+            ascii_host = host.encode('idna').decode('ascii').lower()
+        except (UnicodeError, ValueError):
+            raise ValueError('некорректное имя хоста')
+        if len(ascii_host) > 253:
+            raise ValueError('слишком длинное имя хоста')
+    return p, p.scheme, ascii_host, port
+
+
+def _resolve_target(host, port):
+    """Resolve a host once and reject non-global addresses (SSRF guard)."""
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except socket.gaierror as e:
         raise ValueError('не удалось разрешить хост: %s' % e)
+    addrs = []
     for info in infos:
         addr = str(info[4][0]).split('%', 1)[0]
         try:
             ip = ipaddress.ip_address(addr)
         except ValueError:
             continue
-        if not ip.is_global:
+        if not ALLOW_PRIVATE_SUBS and not ip.is_global:
             raise ValueError('адрес %s не разрешён' % ip)
+        if addr not in addrs:
+            addrs.append(addr)
+    if not addrs:
+        raise ValueError('хост не вернул ни одного адреса')
+    return addrs
+
+
+def validate_sub_url(url):
+    """Reject non-http(s) and non-public targets (basic SSRF guard)."""
+    _p, _scheme, host, port = _parse_http_target(url)
+    if not ALLOW_PRIVATE_SUBS:
+        _resolve_target(host, port)
     return url
 
 
@@ -109,15 +152,45 @@ def read_json(path, default=None):
         return default if default is not None else {}
 
 
+def write_bytes(path, data, mode=0o600):
+    """Atomically write bytes with restrictive permissions from the start."""
+    if isinstance(data, str):
+        data = data.encode('utf-8')
+    directory = os.path.dirname(path) or '.'
+    fd = None
+    tmp = None
+    try:
+        fd, tmp = tempfile.mkstemp(
+            prefix='.' + os.path.basename(path) + '.', suffix='.tmp',
+            dir=directory)
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, 'wb') as f:
+            fd = None
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+        tmp = None
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if tmp is not None:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+
+def write_text(path, text, mode=0o600):
+    write_bytes(path, (text or '').encode('utf-8'), mode)
+
+
 def write_json(path, obj, mode=0o600):
-    tmp = path + '.tmp'
-    with open(tmp, 'w', encoding='utf-8') as f:
-        json.dump(obj, f, ensure_ascii=False, indent=2)
-        f.write('\n')
-        f.flush()
-        os.fsync(f.fileno())
-    os.chmod(tmp, mode)
-    os.replace(tmp, path)
+    text = json.dumps(obj, ensure_ascii=False, indent=2) + '\n'
+    write_text(path, text, mode)
 
 
 def slug(s):
@@ -151,16 +224,97 @@ def city_of(name):
     return ru, cc
 
 
+class _PinnedHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, host, port, pinned_ip, timeout):
+        super().__init__(host, port, timeout=timeout)
+        self._pinned_ip = pinned_ip
+
+    def connect(self):
+        self.sock = socket.create_connection(
+            (self._pinned_ip, self.port), self.timeout, self.source_address)
+
+
+class _PinnedHTTPSConnection(http.client.HTTPConnection):
+    default_port = http.client.HTTPS_PORT
+
+    def __init__(self, host, port, pinned_ip, context, timeout):
+        super().__init__(host, port, timeout=timeout)
+        self._pinned_ip = pinned_ip
+        self._context = context
+
+    def connect(self):
+        raw = socket.create_connection(
+            (self._pinned_ip, self.port), self.timeout, self.source_address)
+        try:
+            self.sock = self._context.wrap_socket(
+                raw, server_hostname=self.host)
+        except Exception:
+            raw.close()
+            raise
+
+
 def _fetch_once(url, timeout):
-    req = urllib.request.Request(url, headers={
-        'User-Agent': 'v2rayNG/1.8.5',
-        'Accept': '*/*',
-    })
+    """Fetch a URL with DNS pinned to the validated address on each hop."""
     ctx = ssl.create_default_context()
-    opener = urllib.request.build_opener(
-        urllib.request.HTTPSHandler(context=ctx), _SafeRedirect())
-    with opener.open(req, timeout=timeout) as r:
-        return r.read(MAX_SUB_BYTES + 1)
+    current = url
+    for _hop in range(6):
+        p, scheme, host, port = _parse_http_target(current)
+        addrs = _resolve_target(host, port)
+        path = p.path or '/'
+        if p.query:
+            path += '?' + p.query
+        headers = {
+            'User-Agent': 'v2rayNG/1.8.5',
+            'Accept': '*/*',
+            'Connection': 'close',
+        }
+        if p.username is not None:
+            userinfo = (urllib.parse.unquote(p.username) + ':' +
+                        urllib.parse.unquote(p.password or ''))
+            headers['Authorization'] = 'Basic ' + base64.b64encode(
+                userinfo.encode('utf-8')).decode('ascii')
+        last_err = None
+        redirect_to = None
+        for ip in addrs:
+            if scheme == 'https':
+                conn = _PinnedHTTPSConnection(host, port, ip, ctx, timeout)
+            else:
+                conn = _PinnedHTTPConnection(host, port, ip, timeout)
+            try:
+                conn.request('GET', path, headers=headers)
+                r = conn.getresponse()
+                if r.status in (301, 302, 303, 307, 308):
+                    loc = r.getheader('Location')
+                    r.read(4096)
+                    if not loc:
+                        raise urllib.error.HTTPError(
+                            current, r.status, r.reason or 'redirect',
+                            r.headers, io.BytesIO(b''))
+                    redirect_to = urllib.parse.urljoin(current, loc)
+                    break
+                if not 200 <= r.status < 300:
+                    body = r.read(65536)
+                    raise urllib.error.HTTPError(
+                        current, r.status, r.reason or 'HTTP error',
+                        r.headers, io.BytesIO(body))
+                return r.read(MAX_SUB_BYTES + 1)
+            except urllib.error.HTTPError:
+                raise
+            except ssl.SSLCertVerificationError:
+                raise
+            except (ssl.SSLError, OSError,
+                    http.client.HTTPException) as e:
+                last_err = e
+                continue
+            finally:
+                conn.close()
+        if redirect_to is not None:
+            current = redirect_to
+            continue
+        if last_err is not None:
+            raise last_err
+        raise ValueError('не удалось подключиться к серверу подписки')
+    raise ValueError('слишком много редиректов')
 
 
 def fetch_url(url, timeout=25, attempts=3):
@@ -181,8 +335,8 @@ def fetch_url(url, timeout=25, attempts=3):
             raise
         except ssl.SSLCertVerificationError:
             raise
-        except (ssl.SSLError, urllib.error.URLError,
-                TimeoutError, ConnectionError) as e:
+        except (ssl.SSLError, urllib.error.URLError, TimeoutError,
+                ConnectionError, http.client.HTTPException) as e:
             last = e
             if n + 1 < attempts:
                 time.sleep(0.6 * (n + 1))
@@ -192,12 +346,6 @@ def fetch_url(url, timeout=25, attempts=3):
         raise ValueError('ответ подписки больше %d МБ' %
                          (MAX_SUB_BYTES // (1024 * 1024)))
     return data
-
-
-class _SafeRedirect(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        validate_sub_url(newurl)
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 def decode_sub(raw):
@@ -211,21 +359,96 @@ def decode_sub(raw):
     return text
 
 
+_VLESS_NET_RE = re.compile(r'^[a-z0-9_-]{1,32}$')
+_VLESS_TOKEN_RE = re.compile(r'^[A-Za-z0-9._-]{0,64}$')
+_VLESS_ALPN_RE = re.compile(r'^[A-Za-z0-9._/,+-]{0,200}$')
+_VLESS_PBK_RE = re.compile(r'^[A-Za-z0-9_+/=-]{0,256}$')
+_VLESS_SID_RE = re.compile(r'^[A-Za-z0-9_-]{0,64}$')
+_VLESS_XPAD_RE = re.compile(r'^[0-9,-]{0,32}$')
+_VLESS_HOSTHDR_RE = re.compile(r'^[A-Za-z0-9._:,\-\[\]]{0,1024}$')
+
+
+def _check_vless_host(host, label):
+    if not host or len(host) > 253:
+        raise ValueError(f'{label}: некорректный адрес')
+    if any(ord(ch) <= 0x20 or ord(ch) == 0x7f for ch in host):
+        raise ValueError(f'{label}: недопустимые символы')
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        ip = None
+    if ip is not None:
+        if not ALLOW_PRIVATE_NODES and not ip.is_global:
+            raise ValueError(f'{label}: приватный или служебный IP не разрешён')
+        return str(ip)
+    try:
+        ascii_host = host.encode('idna').decode('ascii').lower().rstrip('.')
+    except (UnicodeError, ValueError):
+        raise ValueError(f'{label}: некорректное имя хоста')
+    if not ascii_host or len(ascii_host) > 253:
+        raise ValueError(f'{label}: некорректное имя хоста')
+    if re.fullmatch(r'[0-9.]+', ascii_host):
+        raise ValueError(f'{label}: некорректный IP')
+    labels = ascii_host.split('.')
+    if not ALLOW_PRIVATE_NODES:
+        if len(labels) < 2 or ascii_host == 'localhost' \
+                or ascii_host.endswith(('.localhost', '.local', '.internal',
+                                        '.home.arpa', '.lan')):
+            raise ValueError(f'{label}: локальное имя хоста не разрешено')
+    for part in labels:
+        if not part or len(part) > 63 or not re.fullmatch(
+                r'[a-z0-9](?:[a-z0-9-]*[a-z0-9])?', part):
+            raise ValueError(f'{label}: некорректное имя хоста')
+    return ascii_host
+
+
+def _vless_value(value, label, max_len, pattern=None):
+    text = value if isinstance(value, str) else str(value or '')
+    if len(text) > max_len:
+        raise ValueError(f'{label}: слишком длинное значение')
+    if any(ord(ch) <= 0x20 or ord(ch) == 0x7f for ch in text):
+        raise ValueError(f'{label}: недопустимые символы')
+    if text and pattern is not None and not pattern.fullmatch(text):
+        raise ValueError(f'{label}: недопустимые символы')
+    return text
+
+
 def parse_vless(uri):
     uri = (uri or '').strip()
-    if not uri.startswith('vless://'):
+    if not isinstance(uri, str) or not uri.startswith('vless://'):
         raise ValueError('ссылка не vless://')
-    p = urllib.parse.urlparse(uri)
-    q = dict(urllib.parse.parse_qsl(p.query, keep_blank_values=True))
+    if len(uri) > MAX_SUB_URI:
+        raise ValueError('ссылка слишком длинная')
+    if any(ord(ch) < 0x20 or ord(ch) == 0x7f for ch in uri):
+        raise ValueError('в ссылке есть управляющие символы')
     try:
+        p = urllib.parse.urlparse(uri)
+        hostname = p.hostname
         port = int(p.port or 0)
+        username = p.username
     except (TypeError, ValueError):
-        port = 0
-    if not p.hostname or not 1 <= port <= 65535 or not p.username:
+        raise ValueError('некорректная ссылка vless')
+    if not hostname or not 1 <= port <= 65535 or not username:
         raise ValueError('в ссылке нет адреса, порта или UUID')
-    net = (q.get('type') or 'tcp').lower()
-    sec = (q.get('security') or 'none').lower()
-    name = urllib.parse.unquote(p.fragment or '').strip()
+    if len(username) > 64:
+        raise ValueError('некорректный UUID')
+    try:
+        uid = str(uuid.UUID(urllib.parse.unquote(username)))
+    except (ValueError, AttributeError):
+        raise ValueError('некорректный UUID')
+    q = dict(urllib.parse.parse_qsl(p.query, keep_blank_values=True))
+    server = _check_vless_host(hostname, 'сервер')
+    net = _vless_value((q.get('type') or 'tcp').lower(), 'type', 32,
+                       _VLESS_NET_RE).lower()
+    if not net:
+        net = 'tcp'
+    sec = _vless_value((q.get('security') or 'none').lower(), 'security', 32,
+                       _VLESS_NET_RE).lower()
+    if not sec:
+        sec = 'none'
+    raw_name = urllib.parse.unquote(p.fragment or '')
+    name = ''.join(ch for ch in raw_name
+                   if ord(ch) >= 0x20 and ord(ch) != 0x7f)[:200].strip()
     city, cc = city_of(name)
     # XHTTP carries extra transport settings either as query fields or as a
     # JSON blob in "extra" (the format used by modern v2ray clients).
@@ -243,26 +466,44 @@ def parse_vless(uri):
     x25519 = q.get('support-x25519mlkem768')
     x25519 = (None if x25519 is None
               else x25519.lower() in ('1', 'true', 'yes', 'on'))
+    sni = _vless_value(q.get('sni', '') or '', 'sni', 255)
+    if sni:
+        sni = _check_vless_host(sni, 'sni')
+    fp = _vless_value(q.get('fp', '') or '', 'fp', 64, _VLESS_TOKEN_RE)
+    alpn = _vless_value(q.get('alpn', '') or '', 'alpn', 200,
+                        _VLESS_ALPN_RE)
+    pbk = _vless_value(q.get('pbk', '') or '', 'pbk', 256, _VLESS_PBK_RE)
+    sid = _vless_value(q.get('sid', '') or '', 'sid', 64, _VLESS_SID_RE)
+    flow = _vless_value(q.get('flow', '') or '', 'flow', 64,
+                        _VLESS_TOKEN_RE)
+    service_name = _vless_value(q.get('serviceName', '') or '',
+                                'serviceName', 255)
+    path = _vless_value(q.get('path', '') or '', 'path', 2048)
+    host = _vless_value(q.get('host', '') or '', 'host', 1024,
+                        _VLESS_HOSTHDR_RE)
+    mode = _vless_value(mode, 'mode', 32, _VLESS_TOKEN_RE)
+    x_padding = _vless_value(x_padding, 'x_padding_bytes', 32,
+                             _VLESS_XPAD_RE)
     return {
         'uri': uri,
-        'server': p.hostname,
+        'server': server,
         'port': port,
-        'uuid': p.username,
+        'uuid': uid,
         'network': net,
         'security': sec,
-        'sni': q.get('sni', '') or '',
-        'fp': q.get('fp', '') or '',
-        'alpn': q.get('alpn', '') or '',
-        'pbk': q.get('pbk', '') or '',
-        'sid': q.get('sid', '') or '',
-        'flow': q.get('flow', '') or '',
-        'service_name': q.get('serviceName', '') or '',
-        'path': q.get('path', '') or '',
-        'host': q.get('host', '') or '',
+        'sni': sni,
+        'fp': fp,
+        'alpn': alpn,
+        'pbk': pbk,
+        'sid': sid,
+        'flow': flow,
+        'service_name': service_name,
+        'path': path,
+        'host': host,
         'mode': mode,
         'x_padding_bytes': x_padding,
         'support_x25519': x25519,
-        'name': name or f'{p.hostname}:{p.port}',
+        'name': name or f'{server}:{port}',
         'city': city,
         'cc': cc or flag_cc(name),
         'supported': net in SUPPORTED,
@@ -358,11 +599,7 @@ def save_subs(subs):
 
 def sync_subs_txt(subs):
     lines = [s['url'] for s in subs if s.get('enabled', True) and s.get('url')]
-    tmp = SUBS_TXT + '.tmp'
-    with open(tmp, 'w', encoding='utf-8') as f:
-        f.write('\n'.join(lines) + ('\n' if lines else ''))
-    os.chmod(tmp, 0o600)
-    os.replace(tmp, SUBS_TXT)
+    write_text(SUBS_TXT, '\n'.join(lines) + ('\n' if lines else ''), 0o600)
 
 
 def load_cfgstate():
@@ -437,7 +674,7 @@ def refresh_sub(sub, timeout=25):
         sub['last_fetch'] = now()
         sub['last_error'] = ''
         if not sub.get('title'):
-            for u in uris:
+            for u in valid:
                 city, _ = city_of(parse_vless(u)['name'])
                 if city:
                     sub['title'] = city

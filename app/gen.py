@@ -9,6 +9,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 
 import yaml
 
@@ -49,12 +50,11 @@ yaml.SafeDumper.add_representer(_Quoted, _quote_always)
 
 def secret():
     if os.path.exists(L.SECRET_FILE):
-        return open(L.SECRET_FILE).read().strip()
+        with open(L.SECRET_FILE, encoding='utf-8') as f:
+            return f.read().strip()
     import base64
     s = base64.urlsafe_b64encode(os.urandom(24)).decode().rstrip('=')
-    with open(L.SECRET_FILE, 'w') as f:
-        f.write(s)
-    os.chmod(L.SECRET_FILE, 0o600)
+    L.write_text(L.SECRET_FILE, s, 0o600)
     return s
 
 
@@ -411,20 +411,39 @@ def build(refresh=False, do_check=True):
     os.makedirs(HOME, mode=0o700, exist_ok=True)
     os.makedirs(RULES_DIR, mode=0o700, exist_ok=True)
 
-    tmp = L.CFG + '.tmp'
-    with open(tmp, 'w', encoding='utf-8') as f:
-        yaml.safe_dump(cfg, f, allow_unicode=True, sort_keys=False,
-                       default_flow_style=False, width=4096)
-    os.chmod(tmp, 0o600)
+    fd = None
+    tmp = None
+    try:
+        fd, tmp = tempfile.mkstemp(
+            prefix='.config.yaml.', suffix='.tmp',
+            dir=os.path.dirname(L.CFG) or '.')
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            fd = None
+            yaml.safe_dump(cfg, f, allow_unicode=True, sort_keys=False,
+                           default_flow_style=False, width=4096)
+            f.flush()
+            os.fsync(f.fileno())
 
-    if do_check and os.path.exists(MIHOMO):
-        r = subprocess.run([MIHOMO, '-t', '-d', HOME, '-f', tmp],
-                           capture_output=True, text=True, timeout=90)
-        if r.returncode:
-            os.unlink(tmp)
-            raise RuntimeError('mihomo check: ' +
-                               (r.stderr or r.stdout).strip()[:800])
-    os.replace(tmp, L.CFG)
+        if do_check and os.path.exists(MIHOMO):
+            r = subprocess.run([MIHOMO, '-t', '-d', HOME, '-f', tmp],
+                               capture_output=True, text=True, timeout=90)
+            if r.returncode:
+                raise RuntimeError('mihomo check: ' +
+                                   (r.stderr or r.stdout).strip()[:800])
+        os.replace(tmp, L.CFG)
+        tmp = None
+    finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        if tmp is not None:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
 
     fp = L.fingerprint(entries)
     L.save_applied(fp, tags, default, subs, state, routes)

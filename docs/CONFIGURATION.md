@@ -17,11 +17,14 @@
 | `VPN_TUN_MIHOMO` | `/usr/local/bin/mihomo` | путь к бинарнику Mihomo |
 | `VPN_TUN_ADMIN_PASSWORD` | — | необязательный неинтерактивный пароль admin при первичном создании (`webui.py --init-admin` / панель); в обычной установке пароль спрашивается с клавиатуры |
 | `VPN_TUN_ALLOW_PRIVATE_SUBS` | `0` | `1` разрешает подписки на приватные IP |
+| `VPN_TUN_ALLOW_PRIVATE_NODES` | `0` | `1` разрешает узлы VLESS с приватными IP и локальными именами |
 | `VPN_TUN_DRY` | `0` | `1` — не перезапускать сервисы (отладка) |
+| `MIHOMO_SHA256` | — | SHA-256 архива Mihomo для `install.sh` (для `v1.19.35` известен и проверяется автоматически; для другой версии нужно задать) |
 
 Юнит `systemd/vpn-tun-web.service` из репозитория уже задаёт `VPN_TUN_BASE`,
-`VPN_TUN_PORT`, `VPN_TUN_CERT` и `VPN_TUN_KEY` (сертификаты в
-`/etc/vpn-tun/certs`).
+`VPN_TUN_PORT`, `VPN_TUN_BIND`, `VPN_TUN_CERT` и `VPN_TUN_KEY`.
+`install.sh` сохраняет пути к сертификату и значения `VPN_TUN_BASE`/`PORT`/`BIND`
+из текущего юнита при последующих обновлениях.
 
 ## Файлы состояния в `/etc/vpn-tun`
 
@@ -33,7 +36,7 @@
 | `routes.json` | панель | маршрутизация и DNS |
 | `settings.json` | панель | автообновление, интервал url-test |
 | `users.json` | панель | пользователи, солёные хеши паролей (scrypt/PBKDF2) |
-| `audit.log` | панель | журнал действий, JSON Lines |
+| `audit.log` | панель | журнал действий, JSON Lines (ротация при 2 МБ, хранятся `.1`–`.3`) |
 | `config.yaml` | `gen.py` | итоговый конфиг Mihomo |
 | `applied.json` / `configs.json` | панель | содержат UUID/ключи — **секретны** |
 | `clash-secret` | панель/`gen.py` | bearer-токен Clash API |

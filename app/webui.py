@@ -41,10 +41,13 @@ USERS_FILE = os.path.join(BASE, 'users.json')
 RTT_FILE = os.path.join(BASE, 'rtt.json')
 GEN = os.path.join(BASE, 'gen.py')
 LOGIN_ATTEMPTS = 8
+ACCOUNT_LOGIN_ATTEMPTS = 20
 LOGIN_WINDOW = 600
 SESSION_TTL = 7 * 86400
 COOKIE = 'vpn_session'
 AUDIT_FILE = os.path.join(BASE, 'audit.log')
+AUDIT_MAX_BYTES = 2 * 1024 * 1024
+AUDIT_ROTATE_KEEP = 3
 MAX_THREADS = 32
 HANDSHAKE_TIMEOUT = 10
 REQUEST_TIMEOUT = 30
@@ -88,29 +91,81 @@ def _as_bool(v):
     return bool(v)
 
 
+def _audit_rotate():
+    for i in range(AUDIT_ROTATE_KEEP, 0, -1):
+        src = f'{AUDIT_FILE}.{i - 1}' if i > 1 else AUDIT_FILE
+        dst = f'{AUDIT_FILE}.{i}'
+        if os.path.exists(src):
+            os.replace(src, dst)
+            try:
+                os.chmod(dst, 0o600)
+            except OSError:
+                pass
+
+
 def audit(user, ip, action, detail=''):
-    """Append-only audit trail (JSON lines, 0600)."""
+    """Append-only rotating audit trail (JSON lines, 0600)."""
     rec = {'ts': round(time.time(), 3),
            'user': (user or {}).get('login') or '-',
            'ip': ip or '',
            'action': action,
            'detail': detail}
-    line = json.dumps(rec, ensure_ascii=False) + '\n'
+    data = (json.dumps(rec, ensure_ascii=False) + '\n').encode('utf-8')
     with _audit_lock:
         try:
-            with open(AUDIT_FILE, 'a', encoding='utf-8') as f:
-                f.write(line)
-            os.chmod(AUDIT_FILE, 0o600)
+            try:
+                size = os.path.getsize(AUDIT_FILE)
+            except OSError:
+                size = 0
+            if size and size + len(data) > AUDIT_MAX_BYTES:
+                _audit_rotate()
+            fd = os.open(AUDIT_FILE,
+                         os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            try:
+                os.fchmod(fd, 0o600)
+                view = memoryview(data)
+                sent = 0
+                while sent < len(data):
+                    sent += os.write(fd, view[sent:])
+            finally:
+                os.close(fd)
         except Exception:
             pass
 
 
-def audit_tail(n=200):
+def _tail_file_lines(path, n):
+    if n <= 0:
+        return []
     try:
-        with open(AUDIT_FILE, encoding='utf-8') as f:
-            return ''.join(f.readlines()[-n:])
+        with open(path, 'rb') as f:
+            f.seek(0, os.SEEK_END)
+            pos = f.tell()
+            buf = b''
+            while pos > 0 and buf.count(b'\n') <= n:
+                step = min(8192, pos)
+                pos -= step
+                f.seek(pos)
+                buf = f.read(step) + buf
+        if pos > 0 and b'\n' in buf:
+            buf = buf.split(b'\n', 1)[1]
+        return buf.decode('utf-8', 'replace').splitlines()[-n:]
     except OSError:
+        return []
+
+
+def audit_tail(n=200):
+    if n <= 0:
         return ''
+    lines = _tail_file_lines(AUDIT_FILE, n)
+    if len(lines) < n:
+        for i in range(1, AUDIT_ROTATE_KEEP + 1):
+            older = _tail_file_lines(f'{AUDIT_FILE}.{i}', n - len(lines))
+            if older:
+                lines = older + lines
+            if len(lines) >= n:
+                break
+    lines = lines[-n:]
+    return ''.join(line + '\n' for line in lines)
 
 
 def _audit_detail(data):
@@ -462,6 +517,9 @@ def _verify_password(password, stored):
         return False
 
 
+_DUMMY_PW_HASH = _hash_password(secrets.token_urlsafe(32))
+
+
 def _new_user(login, password, name='', role='viewer'):
     return {
         'id': 'u-' + secrets.token_hex(4),
@@ -537,11 +595,16 @@ def user_by_id(uid):
 
 def authenticate(login, password):
     login = (login or '').strip().lower()
-    for u in load_users()['users']:
-        if u['login'].lower() == login and not u.get('disabled'):
-            if _verify_password(password or '', u['password']):
-                return u
-    return None
+    password = password or ''
+    cand = None
+    if login:
+        for u in load_users()['users']:
+            if u['login'].lower() == login and not u.get('disabled'):
+                cand = u
+                break
+    stored = cand['password'] if cand else _DUMMY_PW_HASH
+    ok = _verify_password(password, stored)
+    return cand if (cand and ok) else None
 
 
 def public_user(u):
@@ -660,29 +723,70 @@ def drop_sessions(uid, keep=None):
                 _sessions.pop(token, None)
 
 
+def drop_basic(uid):
+    with _basic_lock:
+        for k, v in list(_basic_cache.items()):
+            if v and v[0] == uid:
+                _basic_cache.pop(k, None)
+
+
 def drop_session(token):
     with _sess_lock:
         _sessions.pop(token or '', None)
 
 
-def rate_blocked(ip):
+def rate_blocked(key, limit=LOGIN_ATTEMPTS):
     now = time.time()
     with _fail_lock:
-        arr = [t for t in _fails.get(ip, []) if now - t < LOGIN_WINDOW]
-        _fails[ip] = arr
-        if len(arr) >= LOGIN_ATTEMPTS:
+        arr = [t for t in _fails.get(key, []) if now - t < LOGIN_WINDOW]
+        if arr:
+            _fails[key] = arr
+        else:
+            _fails.pop(key, None)
+        if len(arr) >= limit:
             return max(1, int(LOGIN_WINDOW - (now - arr[0])))
     return 0
 
 
-def rate_fail(ip):
+def rate_fail(key):
     with _fail_lock:
-        _fails.setdefault(ip, []).append(time.time())
+        _fails.setdefault(key, []).append(time.time())
+        if len(_fails) > 4096:
+            cutoff = time.time() - LOGIN_WINDOW
+            for k in list(_fails):
+                arr = [t for t in _fails[k] if t > cutoff]
+                if arr:
+                    _fails[k] = arr
+                else:
+                    _fails.pop(k, None)
 
 
-def rate_ok(ip):
+def rate_ok(key):
     with _fail_lock:
-        _fails.pop(ip, None)
+        _fails.pop(key, None)
+
+
+def _acct_key(login):
+    return 'acct:' + (login or '').strip().lower()[:128]
+
+
+def _rate_wait(ip, login=''):
+    waits = [rate_blocked(ip)]
+    if (login or '').strip():
+        waits.append(rate_blocked(_acct_key(login), ACCOUNT_LOGIN_ATTEMPTS))
+    return max(waits)
+
+
+def _rate_fail_login(ip, login=''):
+    rate_fail(ip)
+    if (login or '').strip():
+        rate_fail(_acct_key(login))
+
+
+def _rate_ok_login(ip, login=''):
+    rate_ok(ip)
+    if (login or '').strip():
+        rate_ok(_acct_key(login))
 
 
 def _cookie_value(header, name):
@@ -1057,11 +1161,7 @@ def _restore_config(old_cfg, old_applied):
     restored = False
     try:
         if old_cfg is not None:
-            tmp = L.CFG + '.rollback'
-            with open(tmp, 'wb') as f:
-                f.write(old_cfg)
-            os.chmod(tmp, 0o600)
-            os.replace(tmp, L.CFG)
+            L.write_bytes(L.CFG, old_cfg, 0o600)
             restored = True
         if old_applied:
             L.write_json(L.APPLIED_JSON, old_applied)
@@ -1392,6 +1492,7 @@ def user_update(data, current):
         save_users(d)
         if target_disabled:
             drop_sessions(u['id'])
+            drop_basic(u['id'])
     return {'ok': True, 'user': public_user(u)}
 
 
@@ -1410,6 +1511,7 @@ def user_delete(data, current):
         d['users'] = [x for x in d['users'] if x['id'] != uid]
         save_users(d)
     drop_sessions(uid)
+    drop_basic(uid)
     return {'ok': True}
 
 
@@ -1433,6 +1535,7 @@ def user_password(data, current, token=None):
         u['password'] = _hash_password(password)
         save_users(d)
     drop_sessions(uid, keep=token if is_self else None)
+    drop_basic(uid)
     return {'ok': True}
 
 
@@ -1596,32 +1699,41 @@ class Handler(BaseHTTPRequestHandler):
                 with _basic_lock:
                     ent = _basic_cache.get(blob)
                 if ent and ent[1] > now:
-                    user = user_by_id(ent[0])
-                elif rate_blocked(ip):
-                    user = None
-                else:
+                    cur = user_by_id(ent[0])
+                    if cur and hmac.compare_digest(cur['password'], ent[2]):
+                        user = cur
+                    else:
+                        with _basic_lock:
+                            if _basic_cache.get(blob) is ent:
+                                _basic_cache.pop(blob, None)
+                if not user:
                     login = pw = ''
                     try:
                         dec = base64.b64decode(blob).decode('utf-8')
                         login, pw = dec.split(':', 1)
                     except Exception:
                         pass
-                    u = authenticate(login, pw) if login else None
-                    if u:
-                        rate_ok(ip)
-                        user = u
-                        with _basic_lock:
-                            now = time.time()
-                            if len(_basic_cache) > 256:
-                                for k, v in list(_basic_cache.items()):
-                                    if v[1] <= now:
-                                        _basic_cache.pop(k, None)
-                                while len(_basic_cache) > 256:
-                                    _basic_cache.pop(next(iter(_basic_cache)))
-                            _basic_cache[blob] = (u['id'], now + 300)
+                    if _rate_wait(ip, login):
+                        user = None
                     else:
-                        rate_fail(ip)
-                        audit(None, ip, 'basic.failed', login)
+                        u = authenticate(login, pw) if login else None
+                        if u:
+                            _rate_ok_login(ip, login)
+                            user = u
+                            with _basic_lock:
+                                now = time.time()
+                                if len(_basic_cache) > 256:
+                                    for k, v in list(_basic_cache.items()):
+                                        if v[1] <= now:
+                                            _basic_cache.pop(k, None)
+                                    while len(_basic_cache) > 256:
+                                        _basic_cache.pop(
+                                            next(iter(_basic_cache)))
+                                _basic_cache[blob] = (
+                                    u['id'], now + 300, u['password'])
+                        else:
+                            _rate_fail_login(ip, login)
+                            audit(None, ip, 'basic.failed', login[:80])
                 basic = bool(user)
         return {'user': user, 'token': token, 'basic': basic}
 
@@ -1640,20 +1752,20 @@ class Handler(BaseHTTPRequestHandler):
 
     def _login_user(self, data):
         ip = self.client_address[0]
-        wait = rate_blocked(ip)
+        login = (data.get('login') or '').strip()
+        password = data.get('password') or ''
+        wait = _rate_wait(ip, login)
         if wait:
             raise ApiError(f'Слишком много попыток. Повторите через {wait} с',
                            429)
-        login = (data.get('login') or '').strip()
-        password = data.get('password') or ''
         if not login or not password:
             raise ApiError('Введите логин и пароль')
         u = authenticate(login, password)
         if not u:
-            rate_fail(ip)
-            audit(None, ip, 'login.failed', login)
+            _rate_fail_login(ip, login)
+            audit(None, ip, 'login.failed', login[:80])
             raise ApiError('Неверный логин или пароль', 401)
-        rate_ok(ip)
+        _rate_ok_login(ip, login)
         audit(u, ip, 'login')
         with _state_lock:
             d = load_users()

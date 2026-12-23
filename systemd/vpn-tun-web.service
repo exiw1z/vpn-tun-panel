@@ -7,6 +7,7 @@ Wants=network-online.target
 Type=simple
 Environment=VPN_TUN_BASE=/etc/vpn-tun
 Environment=VPN_TUN_PORT=60001
+Environment=VPN_TUN_BIND=0.0.0.0
 Environment=VPN_TUN_CERT=/etc/vpn-tun/certs/fullchain.pem
 Environment=VPN_TUN_KEY=/etc/vpn-tun/certs/privkey.pem
 ExecStart=/usr/bin/python3 /etc/vpn-tun/webui.py

@@ -120,12 +120,16 @@ systemctl enable --now vpn-rtt.timer
 ```ini
 Environment=VPN_TUN_BASE=/etc/vpn-tun
 Environment=VPN_TUN_PORT=60001
+Environment=VPN_TUN_BIND=0.0.0.0
 Environment=VPN_TUN_CERT=/etc/vpn-tun/certs/fullchain.pem
 Environment=VPN_TUN_KEY=/etc/vpn-tun/certs/privkey.pem
 ```
 
-Если используются свои пути, `install.sh` подставит их в эти строки при
-установке и сохранит при следующих обновлениях.
+Если используются свои пути или порт, `install.sh` подставит значения из
+переменных окружения (`VPN_TUN_BASE`, `VPN_TUN_PORT`, `VPN_TUN_BIND`,
+`VPN_TUN_CERT`, `VPN_TUN_KEY`) и сохранит их в юните при следующих обновлениях.
+Архив Mihomo проверяется по SHA-256; для нестандартной версии можно передать
+`MIHOMO_SHA256=<hex>`.
 
 `vpn-tun.timer`/`vpn-rtt.service` раз в 60 секунд обновляют `rtt.json`
 (сетевой пинг до узлов, который видно в панели). Туннель `vpn-tun.service`

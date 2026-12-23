@@ -4,13 +4,40 @@
 set -euo pipefail
 
 MIHOMO_VERSION="${MIHOMO_VERSION:-v1.19.35}"
-PREFIX="${VPN_TUN_BASE:-/etc/vpn-tun}"
-PORT="${VPN_TUN_PORT:-60001}"
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+UNIT_FILE="/etc/systemd/system/vpn-tun-web.service"
 
 log()  { printf '\033[1;32m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m[!]\033[0m %s\n' "$*" >&2; }
 die()  { printf '\033[1;31m[ошибка]\033[0m %s\n' "$*" >&2; exit 1; }
+
+unit_env() {
+  local var="$1"
+  [ -f "$UNIT_FILE" ] || return 0
+  sed -n "s/^Environment=${var}=//p" "$UNIT_FILE" | tail -n 1 | tr -d '"'
+}
+
+# Приоритет: окружение -> значения из текущего юнита -> значения по умолчанию.
+PREFIX="${VPN_TUN_BASE:-$(unit_env VPN_TUN_BASE)}"
+PREFIX="${PREFIX:-/etc/vpn-tun}"
+PORT="${VPN_TUN_PORT:-$(unit_env VPN_TUN_PORT)}"
+PORT="${PORT:-60001}"
+BIND="${VPN_TUN_BIND:-$(unit_env VPN_TUN_BIND)}"
+BIND="${BIND:-0.0.0.0}"
+
+case "$PREFIX" in
+  /*) ;;
+  *) die "VPN_TUN_BASE должен быть абсолютным путём" ;;
+esac
+if printf '%s' "$PREFIX" | grep -q '[[:space:]]'; then
+  die "VPN_TUN_BASE не должен содержать пробелы или переводы строк"
+fi
+if ! printf '%s' "$PORT" | grep -Eq '^[0-9]+$' || [ "$PORT" -lt 1 ] || [ "$PORT" -gt 65535 ]; then
+  die "VPN_TUN_PORT должен быть числом от 1 до 65535"
+fi
+if ! printf '%s' "$BIND" | grep -Eq '^[A-Za-z0-9:._-]+$'; then
+  die "VPN_TUN_BIND содержит недопустимые символы"
+fi
 
 [ "$(id -u)" -eq 0 ] || die "запустите скрипт от root (sudo ./install.sh)"
 [ -f "$REPO_DIR/app/webui.py" ] || die "запустите скрипт из корня репозитория"
@@ -30,6 +57,20 @@ command -v openssl >/dev/null 2>&1 || die "не найден openssl"
 command -v curl >/dev/null 2>&1 || die "не найден curl"
 
 # ------------------------------------------------------------------ Mihomo
+known_mihomo_sha256() {
+  local arch="$1"
+  if [ -n "${MIHOMO_SHA256:-}" ]; then
+    printf '%s\n' "${MIHOMO_SHA256#sha256:}" | tr 'A-F' 'a-f'
+    return 0
+  fi
+  case "${MIHOMO_VERSION}:${arch}" in
+    "v1.19.35:amd64") echo "1230ba33f77f9da3a79583a4ebaacf12c4fb61884a4e9f178e96ced3f685f72a" ;;
+    "v1.19.35:arm64") echo "c905e5b269be631c0b0335ea23e26693d168f01ffc6bedcd818f6e7fa86fcf94" ;;
+    "v1.19.35:armv7") echo "d25c93042cbb908e84b48a02eb048fd134954d275b79fbe60d1da726614c8a68" ;;
+    *) return 1 ;;
+  esac
+}
+
 install_mihomo() {
   if [ -x /usr/local/bin/mihomo ]; then
     local have
@@ -50,11 +91,35 @@ install_mihomo() {
   esac
 
   local url="https://github.com/MetaCubeX/mihomo/releases/download/${MIHOMO_VERSION}/mihomo-linux-${arch}-${MIHOMO_VERSION}.gz"
-  log "Скачивание Mihomo ${MIHOMO_VERSION} (${arch})..."
-  curl -fsSL --retry 3 --connect-timeout 20 "$url" | gzip -dc > /usr/local/bin/mihomo.new \
-    || die "не удалось скачать Mihomo: $url"
-  chmod 755 /usr/local/bin/mihomo.new
-  mv -f /usr/local/bin/mihomo.new /usr/local/bin/mihomo
+  local want
+  want="$(known_mihomo_sha256 "$arch")" \
+    || die "для Mihomo ${MIHOMO_VERSION} (${arch}) нет известной SHA-256; задайте MIHOMO_SHA256=..."
+  want="$(printf '%s' "$want" | tr 'A-F' 'a-f')"
+  if ! printf '%s' "$want" | grep -Eq '^[0-9a-f]{64}$'; then
+    die "MIHOMO_SHA256 должен быть SHA-256 в hex (64 символа)"
+  fi
+
+  log "Скачивание Mihomo ${MIHOMO_VERSION} (${arch}) с проверкой SHA-256..."
+  local tmpgz newbin got
+  tmpgz="$(mktemp "${TMPDIR:-/tmp}/mihomo.XXXXXX.gz")"
+  newbin="$(mktemp /usr/local/bin/mihomo.new.XXXXXX)"
+  if ! curl -fsSL --retry 3 --connect-timeout 20 -o "$tmpgz" "$url"; then
+    rm -f "$tmpgz" "$newbin"
+    die "не удалось скачать Mihomo: $url"
+  fi
+  got="$(sha256sum "$tmpgz" | awk '{print $1}')"
+  if [ "$got" != "$want" ]; then
+    rm -f "$tmpgz" "$newbin"
+    die "SHA-256 Mihomo не совпадает: ожидалось ${want}, получено ${got}"
+  fi
+  if ! gzip -dc "$tmpgz" > "$newbin"; then
+    rm -f "$tmpgz" "$newbin"
+    die "не удалось распаковать Mihomo"
+  fi
+  rm -f "$tmpgz"
+  chmod 755 "$newbin"
+  mv -f "$newbin" /usr/local/bin/mihomo
+  log "SHA-256 Mihomo подтверждён."
 
   local ver
   ver="$(/usr/local/bin/mihomo -v 2>/dev/null | head -1 || true)"
@@ -82,7 +147,6 @@ DEFAULT_CERT="$CERT_DIR/fullchain.pem"
 DEFAULT_KEY="$CERT_DIR/privkey.pem"
 LEGACY_CERT="/root/cert/ip/fullchain.pem"
 LEGACY_KEY="/root/cert/ip/privkey.pem"
-UNIT_FILE="/etc/systemd/system/vpn-tun-web.service"
 PRIMARY_IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
 [ -n "$PRIMARY_IP" ] || PRIMARY_IP="127.0.0.1"
 
@@ -99,12 +163,6 @@ cert_is_self_signed() {
   issuer="$(openssl x509 -in "$cert" -noout -issuer 2>/dev/null | sed 's/^issuer=//')" || return 1
   subject="$(openssl x509 -in "$cert" -noout -subject 2>/dev/null | sed 's/^subject=//')" || return 1
   [ -n "$issuer" ] && [ "$issuer" = "$subject" ]
-}
-
-unit_env() {
-  local var="$1"
-  [ -f "$UNIT_FILE" ] || return 0
-  sed -n "s/^Environment=${var}=//p" "$UNIT_FILE" | tail -n 1 | tr -d '"'
 }
 
 CERT_FILE=""
@@ -196,23 +254,38 @@ fi
 log "Установка systemd-юнитов..."
 install -m 644 "$REPO_DIR/systemd/vpn-tun.service"     /etc/systemd/system/vpn-tun.service
 install -m 644 "$REPO_DIR/systemd/vpn-tun-web.service" "$UNIT_FILE.tmp"
-python3 - "$UNIT_FILE.tmp" "$CERT_FILE" "$KEY_FILE" <<'PY'
+python3 - "$UNIT_FILE.tmp" "$CERT_FILE" "$KEY_FILE" "$PREFIX" "$PORT" "$BIND" <<'PY'
 import sys
-path, cert, key = sys.argv[1:4]
+path, cert, key, base, port, bind = sys.argv[1:7]
+for name, value in (('cert', cert), ('key', key), ('base', base),
+                    ('port', port), ('bind', bind)):
+    if not value or any(ch in value for ch in '\r\n'):
+        raise SystemExit(f'некорректное значение {name}')
+replacements = {
+    'Environment=VPN_TUN_BASE=': f'Environment=VPN_TUN_BASE={base}\n',
+    'Environment=VPN_TUN_PORT=': f'Environment=VPN_TUN_PORT={port}\n',
+    'Environment=VPN_TUN_BIND=': f'Environment=VPN_TUN_BIND={bind}\n',
+    'Environment=VPN_TUN_CERT=': f'Environment=VPN_TUN_CERT={cert}\n',
+    'Environment=VPN_TUN_KEY=': f'Environment=VPN_TUN_KEY={key}\n',
+    'ExecStart=': f'ExecStart=/usr/bin/python3 {base}/webui.py\n',
+    'ReadWritePaths=': f'ReadWritePaths={base}\n',
+}
 with open(path, encoding='utf-8') as f:
     lines = f.readlines()
-seen_cert = seen_key = False
+seen = {k: False for k in replacements}
 out = []
 for line in lines:
-    if line.startswith('Environment=VPN_TUN_CERT='):
-        line = f'Environment=VPN_TUN_CERT={cert}\n'
-        seen_cert = True
-    elif line.startswith('Environment=VPN_TUN_KEY='):
-        line = f'Environment=VPN_TUN_KEY={key}\n'
-        seen_key = True
-    out.append(line)
-if not seen_cert or not seen_key:
-    raise SystemExit('в шаблоне vpn-tun-web.service нет Environment=VPN_TUN_CERT/KEY')
+    for prefix, replacement in replacements.items():
+        if line.startswith(prefix):
+            out.append(replacement)
+            seen[prefix] = True
+            break
+    else:
+        out.append(line)
+missing = [k for k, v in seen.items() if not v]
+if missing:
+    raise SystemExit('в шаблоне vpn-tun-web.service нет строк: ' +
+                     ', '.join(missing))
 with open(path, 'w', encoding='utf-8') as f:
     f.writelines(out)
 PY
